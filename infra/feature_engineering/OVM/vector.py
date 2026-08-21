@@ -1,0 +1,215 @@
+"""
+Base class for Vector Embedding OVM
+"""
+
+import logging
+import uuid
+from abc import ABC
+from collections.abc import Callable
+from typing import Any, Self
+from uuid import UUID
+
+import numpy as np
+from pydantic import UUID4, BaseModel, Field
+from qdrant_client.http import exceptions
+from qdrant_client.http.models import Distance, VectorParams
+from qdrant_client.models import PointStruct, Record
+
+from infra.feature_engineering.chunk_and_embed.qdrant import connection
+from infra.ODM.exceptions import ImproperlyConfigured
+from infra.ODM.types import DataCategory
+from models.embedding import EmbeddingModelSingleton
+
+
+class VectorBaseDocument(BaseModel, ABC):
+    id: UUID4 = Field(default_factory=uuid.uuid4)
+
+    def __eq__(self, value: object) -> bool:
+        if not isinstance(value, self.__class__):
+            return False
+        return self.id == value.id
+
+    def __hash__(self) -> int:
+        return hash(self.id)
+
+    @classmethod
+    def _has_class_attribute(cls, attribute_name: str) -> bool:
+        return attribute_name in cls.model_fields
+
+    @classmethod
+    def from_record(cls, point: Record) -> Self:
+        _id = UUID(point.id, version=4)
+        payload = point.payload or {}
+
+        if cls._has_class_attribute("embedding"):
+            payload["embedding"] = point.vector or None
+
+        attributes = {"id": _id, **payload}
+
+        return cls(**attributes)
+
+    def to_point(self, **kwargs) -> PointStruct:
+        exclude_unset = kwargs.pop("exclude_unset", False)
+        by_alias = kwargs.pop("by_alias", True)
+
+        payload = self.dict(exclude_unset=exclude_unset, by_alias=by_alias, **kwargs)
+        _id = str(payload.pop("id"))
+        vector = payload.pop("embedding", {})
+        if vector and isinstance(vector, np.ndarray):
+            vector = vector.tolist()
+        return PointStruct(id=_id, vector=vector, payload=payload)
+
+    @classmethod
+    def group_by_class(
+        cls: type[Self], documents: list[Self]
+    ) -> dict[Self, list[Self]]:
+        return cls._group_by(documents, selector=lambda doc: doc.__class__)
+
+    @classmethod
+    def _group_by(
+        cls, documents: list[Self], selector: Callable[[Self], Any]
+    ) -> dict[Any, list[Self]]:
+        grouped = {}
+        for doc in documents:
+            key = selector(doc)
+
+            if key not in grouped:
+                grouped[key] = []
+            grouped[key].append(doc)
+
+        return grouped
+
+    @classmethod
+    def bulk_insert(cls, documents: list[Self]) -> bool:
+        try:
+            cls._bulk_insert(documents)
+        except exceptions.UnexpectedResponse:
+            logging.info(
+                f"Collection '{cls.get_collection_name()}' does not exist. Trying to create the collection and reinsert the documents."
+            )
+
+            cls.create_collection()
+            try:
+                cls._bulk_insert(documents)
+            except exceptions.UnexpectedResponse:
+                logging.error(
+                    f"Failed to insert documents in '{cls.get_collection_name()}'."
+                )
+                return False
+        return True
+
+    @classmethod
+    def _bulk_insert(cls, documents: list[Self]) -> None:
+        points = [doc.to_point() for doc in documents]
+        connection.upsert(collection_name=cls.get_collection_name(), points=points)
+
+    @classmethod
+    def bulk_find(
+        cls, limit: int = 10, **kwargs
+    ) -> tuple[list[Self], UUID | None]:
+        try:
+            documents, next_offset = cls._bulk_find(limit=limit, **kwargs)
+        except exceptions.UnexpectedResponse:
+            logging.info(
+                f"Failed to search documents in '{cls.get_collection_name()}'."
+            )
+            documents, next_offset = [], None
+
+        return documents, next_offset
+
+    @classmethod
+    def _bulk_find(
+        cls, limit: int = 10, **kwargs
+    ) -> tuple[list[Self], UUID | None]:
+        collection_name = cls.get_collection_name()
+
+        offset = kwargs.pop("offset", None)
+        offset = str(offset) if offset else None
+
+        records, next_offset = connection.scroll(
+            collection_name=collection_name,
+            limit=limit,
+            with_payload=kwargs.pop("with_payload", True),
+            with_vectors=kwargs.pop("with_vectors", False),
+            offset=offset,
+            **kwargs,
+        )
+
+        documents = [cls.from_record(record) for record in records]
+        if next_offset is not None:
+            next_offset = UUID(next_offset, version=4)
+
+        return documents, next_offset
+
+    @classmethod
+    def search(cls, query_vector: list, limit: int = 10, **kwargs) -> list[Self]:
+        try:
+            documents = cls._search(query_vector=query_vector, limit=limit, **kwargs)
+        except exceptions.UnexpectedResponse:
+            logging.error(
+                f"Failed to search documents in '{cls.get_collection_name()}'"
+            )
+            documents = []
+        return documents
+
+    @classmethod
+    def _search(cls, query_vector: list, limit: int = 10, **kwargs) -> list[Self]:
+        collection_name = cls.get_collection_name()
+        response = connection.query_points(
+            collection_name=collection_name,
+            query=query_vector,
+            limit=limit,
+            with_payload=kwargs.pop("with_payload", True),
+            with_vectors=kwargs.pop("with_vectors", False),
+            **kwargs,
+        )
+        documents = [cls.from_record(record) for record in response.points]
+        return documents
+
+    @classmethod
+    def get_collection_name(cls) -> str:
+        if not hasattr(cls, "Config") or not hasattr(cls.Config, "name"):
+            raise ImproperlyConfigured(
+                "The class should define a Config class with the 'name' property that reflects the collection's name"
+            )
+        return cls.Config.name
+
+    @classmethod
+    def get_category(cls) -> DataCategory:
+        if not hasattr(cls, "Config") or not hasattr(cls.Config, "category"):
+            raise ImproperlyConfigured(
+                "The class should define a Config class with "
+                "the 'category' property that reflects the collection's data category."
+            )
+
+        return cls.Config.category
+
+    @classmethod
+    def create_collection(cls) -> bool:
+        collection_name = cls.get_collection_name()
+        use_vector_index = cls.get_use_vector_index()
+
+        return cls._create_collection(
+            collection_name=collection_name, use_vector_index=use_vector_index
+        )
+
+    @classmethod
+    def _create_collection(
+        cls, collection_name: str, use_vector_index: bool = True
+    ) -> bool:
+        if use_vector_index is True:
+            vectors_config = VectorParams(
+                size=EmbeddingModelSingleton().embedding_size, distance=Distance.COSINE
+            )
+        else:
+            vectors_config = {}
+        return connection.create_collection(
+            collection_name=collection_name, vectors_config=vectors_config
+        )
+
+    @classmethod
+    def get_use_vector_index(cls) -> bool:
+        if not hasattr(cls, "Config") or not hasattr(cls.Config, "use_vector_index"):
+            return True
+
+        return cls.Config.use_vector_index

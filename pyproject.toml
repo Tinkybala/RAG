@@ -1,0 +1,32 @@
+[project]
+name = "financial_rag"
+version = "0.1.0"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "click>=8.4.2",
+    "docling>=2.121.0",
+    "html2text>=2025.4.15",
+    "langchain-community>=0.4.2",
+    "pydantic>=2.13.4",
+    "pymongo>=4.17.0",
+    "pyyaml>=6.0.3",
+    "qdrant-client>=1.19.0",
+    "selenium>=4.47.0",
+    "sentence-transformers>=6.0.0",
+    "tqdm>=4.70.0",
+]
+
+# Linter
+[tool.ruff]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.3",
+]
+
+[tool.poe.tasks]
+format = "ruff format ."
+lint = "ruff check ."
+run_etl = "python -m infra.pipeline.run --run-etl"
+run_pdf_etl = "python -m infra.pipeline.run --run-pdf-etl"
+run_feature_engineering = "python -m infra.pipeline.run --run-feature-engineering"

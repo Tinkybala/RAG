@@ -1,0 +1,9 @@
+parameters:
+  type: website
+  links:
+    # Personal Blog
+    - https://qoppac.blogspot.com/2016/05/a-simple-breakout-trading-rule.html
+
+
+    # Github Repos
+    - https://github.com/paperswithbacktest/awesome-systematic-trading

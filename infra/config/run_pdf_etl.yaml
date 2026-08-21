@@ -1,0 +1,4 @@
+pdf_folder_path: pdf_library
+
+parameters:
+  type: pdf
