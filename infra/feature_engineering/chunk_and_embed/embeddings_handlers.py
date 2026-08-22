@@ -66,8 +66,6 @@ class QueryEmbeddingHandler(EmbeddingDataHandler):
     def map_model(self, data_model: Query, embedding: list[float]) -> EmbeddedQuery:
         return EmbeddedQuery(
             id=data_model.id,
-            author_id=data_model.author_id,
-            author_full_name=data_model.author_full_name,
             content=data_model.content,
             embedding=embedding,
             metadata={

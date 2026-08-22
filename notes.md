@@ -15,3 +15,6 @@ Main features I want:
 
 ## Rough outline:
 User engages in back and forth conversation with LLM until the user approves of a strategy. After user approves strategy, LLM produces code.
+
+## Observations
+1) Semantic Similarity sucks when i want to query for code chunks

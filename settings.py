@@ -15,7 +15,10 @@ class Settings:
     # Retrieval
     TEXT_EMBEDDING_MODEL_ID: str = "sentence-transformers/all-MiniLM-L6-v2"
     RERANKING_CROSS_ENCODER_MODEL_ID: str = "cross-encoder/ms-marco-MiniLM-L-4-v2"
-    RAG_MODEL_DEVICE: str = "mps"
+    RAG_MODEL_DEVICE: str = "cpu"
+
+    # LLM 
+    OPENAI_MODEL_ID = "gpt-4o-mini"
 
 
 settings = Settings()
